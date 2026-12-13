@@ -30,3 +30,21 @@ test('нельзя пропустить закрытое, решённое ил�
   assert.throws(() => skipTaskState({...initial(), status: 'finished'}, 'a'));
   assert.deepEqual(getUnlockedTasks(tasks, [], undefined), [true,false,false]);
 });
+
+test('повторный пропуск не открывает лишние задания', () => {
+  const state = initial();
+
+  const first = skipTaskState(state, 'a');
+
+  const retry = skipTaskState({
+    ...state,
+    ...first
+  }, 'a');
+
+  assert.deepEqual(retry.skipped, ['a']);
+
+  assert.deepEqual(
+    getUnlockedTasks(tasks, state.solved, retry.skipped),
+    [true, true, false]
+  );
+});
