@@ -100,7 +100,7 @@ export class QuestSession {
   }
 
   // Регистрирует участника на бэкенде и начинает новую сессию
-  async register(firstName, lastName, questKey, eventCode) {
+  async register(firstName, lastName, questKey, eventCode, nicknameGenerated = false) {
     if (this.#state.status !== 'new' || readCompletion(questKey)) {
       throw new ApiError('На этом устройстве смена уже начата или завершена.', { status: 409 });
     }
@@ -108,6 +108,7 @@ export class QuestSession {
       firstName: firstName.trim(),
       lastName: lastName.trim(),
       eventCode: eventCode?.trim(),
+      nicknameGenerated,
     });
 
     this.#replace({
@@ -117,6 +118,7 @@ export class QuestSession {
         id: response.participant_id,
         firstName: response.first_name,
         lastName: response.last_name,
+        eventCode: String(response.event_code ?? eventCode ?? ''),
         token: response.token,
         startedAt: response.started_at,
         quest: response.quest ?? null,
@@ -241,6 +243,7 @@ export class QuestSession {
     return {
       firstName: participant?.firstName ?? '',
       lastName: participant?.lastName ?? '',
+      eventCode: participant?.eventCode ?? '',
       ...localSummary,
       ...(finishSummary ?? {}),
       questKey: finishSummary?.questKey ?? participant?.quest?.key ?? 'zoo',

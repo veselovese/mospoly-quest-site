@@ -103,8 +103,8 @@ export default function App() {
     }
   }, [state.status, summary, session]);
 
-  async function register(firstName, lastName, eventCode) {
-    await session.register(firstName, lastName, questConfig.key, eventCode);
+  async function register(firstName, lastName, eventCode, nicknameGenerated = false) {
+    await session.register(firstName, lastName, questConfig.key, eventCode, nicknameGenerated);
     setNotice('');
     // Ответ регистрации содержит закреплённый за участником квест.
     await session.loadTasks().catch(() => {});
@@ -353,7 +353,7 @@ function QuestScreen({
           </div>
 
           <div className="rail-actions">
-            <a className="ghost-action leaderboard-link" href="/leaderboard"><Trophy size={16} />Лидерборд</a>
+            <a className="ghost-action leaderboard-link" href={participant.eventCode ? `/leaderboard?event=${encodeURIComponent(participant.eventCode)}` : "/leaderboard"}><Trophy size={16} />Лидерборд</a>
             <button
               className="ghost-action"
               onClick={() => { setRailOpen(false); setShowFinishModal(true); }}
