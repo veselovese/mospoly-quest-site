@@ -56,11 +56,6 @@ export async function request(path, { method = 'GET', token, body, signal } = {}
   return data;
 }
 
-// Конфигурация, которую выбрал организатор в административной панели бэкенда.
-export function getQuestConfig({ signal } = {}) {
-  return request('/quest-config/', { signal });
-}
-
 // Регистрация участника по коду мероприятия: сервер сам назначает ему квест этого мероприятия.
 export function registerParticipant({ firstName, lastName, eventCode, nicknameGenerated = false }) {
   const body = {
@@ -93,11 +88,6 @@ export function finishParticipant(token, reason) {
     token,
     body: { reason },
   });
-}
-
-// Старый общий рейтинг оставлен для совместимости со старыми ссылками.
-export function getRanking({ signal } = {}) {
-  return request('/ranking/', { signal });
 }
 
 // Публичные сведения о конкретном мероприятии.

@@ -3,70 +3,84 @@ import { ClipboardCheck, Loader2, PawPrint, RefreshCw, TerminalSquare, Trophy } 
 import { generateNickname, NoAvailableNicknamesError, registerWithUniqueNickname } from '../utils/nickname';
 
 const MAX_NAME_LENGTH = 50;
-// Код мероприятия: 4–8 цифр, как проверяет бэкенд.
 const EVENT_CODE_PATTERN = /^\d{4,8}$/;
 
-// Код можно передать в ссылке (?event=6479), например через QR-код на мероприятии.
-function readEventCodeFromUrl() {
-  const code = new URLSearchParams(window.location.search).get('event') ?? '';
-  return code.replace(/\D/g, '').slice(0, 8);
-}
-
-// Понятный текст для ошибок регистрации, связанных с кодом мероприятия.
 function registrationErrorText(err) {
-  if (err.status === 0) return 'Не удалось начать смену: сервер не отвечает. Попробуйте ещё раз';
-  if (err.status === 404) return 'Мероприятие с таким кодом не найдено. Проверьте код';
-  if (err.status === 403) return 'Регистрация на это мероприятие закрыта';
-  if (err.status === 400 && err.data?.event_code) return 'Введите код мероприятия: 4–8 цифр';
-  return `Не удалось начать смену: ${err.message}`;
+  if (err.status === 0) return 'Не удалось начать квест: сервер не отвечает. Попробуйте ещё раз.';
+  if (err.status === 404) return 'Мероприятие с таким кодом не найдено. Проверьте код.';
+  if (err.status === 403) return 'Регистрация на это мероприятие закрыта.';
+  if (err.status === 400 && err.data?.event_code) return 'Введите код мероприятия: 4–8 цифр.';
+  return err.message || 'Не удалось начать квест. Попробуйте ещё раз.';
 }
 
-// По умолчанию участник получает ник; ручной ввод сохраняет прежний сценарий входа.
-export default function RegistrationScreen({ notice, onRegister, quest }) {
-  const config = quest ?? {};
-  const isOrlov = config.key === 'orlov';
-  const BrandIcon = isOrlov ? TerminalSquare : PawPrint;
+export default function RegistrationScreen({
+  notice,
+  onRegister,
+  eventCode,
+  onEventCodeChange,
+  event,
+  eventLoading = false,
+  eventError = '',
+}) {
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [nickname, setNickname] = useState(() => generateNickname());
   const [useOwnName, setUseOwnName] = useState(false);
-  const [eventCode, setEventCode] = useState(readEventCodeFromUrl);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
 
-  async function handleSubmit(event) {
-    event.preventDefault();
+  const isOrlov = event?.quest?.key === 'orlov';
+  const BrandIcon = event ? (isOrlov ? TerminalSquare : PawPrint) : ClipboardCheck;
+  const cleanCode = String(eventCode || '').trim();
+  const canRegister = Boolean(
+    EVENT_CODE_PATTERN.test(cleanCode)
+    && event?.quest?.key
+    && event.is_active
+    && !eventLoading
+    && !eventError,
+  );
+
+  async function handleSubmit(formEvent) {
+    formEvent.preventDefault();
     if (pending) return;
+
+    if (!EVENT_CODE_PATTERN.test(cleanCode)) {
+      setError('Введите код мероприятия: 4–8 цифр.');
+      return;
+    }
+    if (eventLoading) {
+      setError('Подождите, пока загрузятся данные мероприятия.');
+      return;
+    }
+    if (!event?.quest?.key || eventError) {
+      setError(eventError || 'Мероприятие с таким кодом не найдено. Проверьте код.');
+      return;
+    }
+    if (!event.is_active) {
+      setError('Регистрация на это мероприятие закрыта.');
+      return;
+    }
+
     const first = (useOwnName ? firstName : nickname.firstName).trim();
     const last = (useOwnName ? lastName : nickname.lastName).trim();
 
-    const code = eventCode.trim();
-    if (!EVENT_CODE_PATTERN.test(code)) {
-      setError('Введите код мероприятия: 4–8 цифр');
-      return;
-    }
-
     if (!first || !last) {
-      setError('Введите имя и фамилию');
+      setError('Введите имя и фамилию.');
       return;
     }
-
     if (first.length > MAX_NAME_LENGTH || last.length > MAX_NAME_LENGTH) {
-      setError(`Не длиннее ${MAX_NAME_LENGTH} символов`);
+      setError(`Имя и фамилия должны содержать не более ${MAX_NAME_LENGTH} символов.`);
       return;
     }
 
     setError('');
     setPending(true);
-
     try {
       if (useOwnName) {
-        // Введённые человеком ФИО могут совпадать с ФИО других участников.
-        await onRegister(first, last, code, false);
+        await onRegister(first, last, cleanCode, false);
       } else {
-        // При занятом нике пробуем следующий случайный вариант без уведомления участника.
         await registerWithUniqueNickname(nickname, (candidate) => (
-          onRegister(candidate.firstName, candidate.lastName, code, true)
+          onRegister(candidate.firstName, candidate.lastName, cleanCode, true)
         ));
       }
     } catch (err) {
@@ -75,19 +89,25 @@ export default function RegistrationScreen({ notice, onRegister, quest }) {
     }
   }
 
+  const offlineHref = `/offline${cleanCode ? `?event=${encodeURIComponent(cleanCode)}` : ''}`;
+  const leaderboardHref = `/leaderboard${cleanCode ? `?event=${encodeURIComponent(cleanCode)}` : ''}`;
+
   return (
     <div className="welcome-screen">
       <div className="welcome-card">
         <div className="welcome-brand">
-          <div className="brand-mark">
-            <BrandIcon size={26} />
-          </div>
-          <span className="eyebrow">{config.brand_label || 'Квест'}</span>
+          <div className="brand-mark"><BrandIcon size={26} /></div>
+          <span className="eyebrow">{event?.title || 'Московский политехнический университет'}</span>
         </div>
 
-        <h1>{config.title || 'Квест'}</h1>
-        <p className="welcome-lead">{config.welcome_lead || 'Введите имя и фамилию, чтобы начать.'}</p>
-        <p>{config.welcome_text || 'После регистрации задания и результаты будут связаны с этой сменой.'}</p>
+        <h1>{event?.title || 'Начать квест'}</h1>
+        {event?.quest?.title ? (
+          <p className="welcome-lead">{event.quest.title}</p>
+        ) : (
+          <p className="welcome-lead">Введите код мероприятия, чтобы начать прохождение.</p>
+        )}
+        {event?.quest?.welcome_lead && <p>{event.quest.welcome_lead}</p>}
+        {event?.quest?.welcome_text && <p>{event.quest.welcome_text}</p>}
 
         {notice && <p className="welcome-notice">{notice}</p>}
 
@@ -97,17 +117,31 @@ export default function RegistrationScreen({ notice, onRegister, quest }) {
             <input
               className="answer-input"
               value={eventCode}
-              onChange={(event) => setEventCode(event.target.value.replace(/\D/g, '').slice(0, 8))}
+              onChange={(inputEvent) => {
+                onEventCodeChange(inputEvent.target.value);
+                setError('');
+              }}
               inputMode="numeric"
               autoComplete="off"
-              placeholder="Например, 6479"
+              placeholder="Например, 1001"
               maxLength={8}
               disabled={pending}
             />
           </label>
+
+          {eventLoading && <p className="event-lookup-status" role="status">Проверяем мероприятие...</p>}
+          {eventError && <p className="submit-feedback is-error" role="alert">{eventError}</p>}
+          {event && (
+            <div className="event-preview" aria-live="polite">
+              <strong>{event.title}</strong>
+              <span>{event.quest?.title || 'Квест не назначен'}</span>
+              {!event.is_active && <span className="event-closed-label">Регистрация закрыта</span>}
+            </div>
+          )}
+
           {!useOwnName && (
             <div className="nickname-picker">
-              <span>Ваш ник</span>
+              <span>Анонимный ник</span>
               <strong aria-live="polite" aria-atomic="true">{nickname.firstName} {nickname.lastName}</strong>
               <button
                 className="ghost-action"
@@ -119,64 +153,64 @@ export default function RegistrationScreen({ notice, onRegister, quest }) {
               </button>
             </div>
           )}
+
           {useOwnName && <>
-          <label className="query-part">
-            <span>Имя</span>
-            <input
-              className="answer-input"
-              value={firstName}
-              onChange={(event) => setFirstName(event.target.value)}
-              autoComplete="given-name"
-              maxLength={MAX_NAME_LENGTH + 10}
-              disabled={pending}
-            />
-          </label>
-          <label className="query-part">
-            <span>Фамилия</span>
-            <input
-              className="answer-input"
-              value={lastName}
-              onChange={(event) => setLastName(event.target.value)}
-              autoComplete="family-name"
-              maxLength={MAX_NAME_LENGTH + 10}
-              disabled={pending}
-            />
-          </label>
+            <label className="query-part">
+              <span>Имя</span>
+              <input
+                className="answer-input"
+                value={firstName}
+                onChange={(inputEvent) => setFirstName(inputEvent.target.value)}
+                autoComplete="given-name"
+                maxLength={MAX_NAME_LENGTH}
+                disabled={pending}
+              />
+            </label>
+            <label className="query-part">
+              <span>Фамилия</span>
+              <input
+                className="answer-input"
+                value={lastName}
+                onChange={(inputEvent) => setLastName(inputEvent.target.value)}
+                autoComplete="family-name"
+                maxLength={MAX_NAME_LENGTH}
+                disabled={pending}
+              />
+            </label>
           </>}
-          <small>Так вас увидят в рейтинге</small>
+
+          <small>{useOwnName ? 'Укажите имя и фамилию для отображения в рейтинге.' : 'Случайный ник будет отображаться в рейтинге.'}</small>
           <button
             className="ghost-action"
             type="button"
             disabled={pending}
             onClick={() => { setUseOwnName((current) => !current); setError(''); }}
           >
-            {useOwnName ? 'Использовать случайный ник' : 'Ввести имя и фамилию'}
+            {useOwnName ? 'Использовать анонимный ник' : 'Ввести имя и фамилию'}
           </button>
 
-          {error && (
+          {(error || (!canRegister && !eventError && !eventLoading && cleanCode.length >= 4)) && (
             <p className="submit-feedback is-error" role="alert">
-              {error}
+              {error || 'Проверьте код мероприятия и доступность регистрации.'}
             </p>
           )}
 
-          <button className="primary-action" type="submit" disabled={pending}>
+          <button className="primary-action" type="submit" disabled={pending || !canRegister}>
             {pending && <Loader2 size={18} className="is-spinning" />}
-            {pending ? 'Начинаем смену...' : 'Заступить на смену'}
+            {pending ? 'Регистрируем...' : 'Начать онлайн-квест'}
           </button>
         </form>
 
-        <div className="welcome-footer">
-          <span>{config.duration_text || '20–30 минут'} · {config.task_count ?? 0} заданий · завершить можно в любой момент</span>
-          <div className="welcome-footer-links">
-            <a className="offline-entry-link" href={`/offline${eventCode.trim() ? `?event=${encodeURIComponent(eventCode.trim())}` : ''}`}>
-              <ClipboardCheck size={15} />
-              Офлайн-квест
+        <div className="start-mode-actions">
+          <a className="ghost-action start-offline-action" href={offlineHref}>
+            <ClipboardCheck size={18} />
+            Пройти офлайн по бумажному бланку
+          </a>
+          {EVENT_CODE_PATTERN.test(cleanCode) && event && (
+            <a className="start-ranking-link" href={leaderboardHref}>
+              <Trophy size={15} /> Рейтинг мероприятия
             </a>
-            <a href={eventCode.trim() ? `/leaderboard?event=${encodeURIComponent(eventCode.trim())}` : "/leaderboard"}>
-              <Trophy size={15} />
-              Посмотреть лидерборд
-            </a>
-          </div>
+          )}
         </div>
       </div>
     </div>

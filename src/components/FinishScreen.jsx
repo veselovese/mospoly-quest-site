@@ -10,7 +10,11 @@ export default function FinishScreen({ summary }) {
     ? getOrlovEnding(summary.solvedCount, summary.totalTasks)
     : getEnding(summary.solvedCount, summary.totalTasks);
   const fullName = `${summary.firstName} ${summary.lastName}`.trim();
-  const leaderboardHref = `/leaderboard${fullName ? `?me=${encodeURIComponent(fullName)}` : ''}`;
+  const leaderboardParams = new URLSearchParams();
+  if (summary.eventCode) leaderboardParams.set('event', String(summary.eventCode));
+  if (fullName) leaderboardParams.set('me', fullName);
+  const leaderboardQuery = leaderboardParams.toString();
+  const leaderboardHref = `/leaderboard${leaderboardQuery ? `?${leaderboardQuery}` : ''}`;
 
   const stats = [
     ['Баллы', summary.score],
@@ -49,7 +53,7 @@ export default function FinishScreen({ summary }) {
         </div>
 
         <p className="finish-note">
-          Результат сохранён. Повторное прохождение этого квеста на этом устройстве недоступно.
+          Результат сохранён. Повторное прохождение этого мероприятия на этом устройстве недоступно.
         </p>
       </div>
     </div>

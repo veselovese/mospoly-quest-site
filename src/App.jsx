@@ -12,7 +12,7 @@ import {
   Trophy,
   X,
 } from 'lucide-react';
-import { getQuestConfig } from './api/client';
+import { getEventDetails } from './api/client';
 import { useQuestSession } from './hooks/useQuestSession';
 import { getFallbackQuestConfig, normalizeQuestKey, QUEST_REGISTRY } from './quest/questRegistry';
 import ChallengeFrame from './components/ChallengeFrame';
@@ -24,93 +24,136 @@ import StoryInterlude from './components/StoryInterlude';
 import { getUnlockedTasks } from './session/taskNavigation.js';
 import { plural } from './utils/format';
 import { isCompletionStorageKey, readCompletion } from './session/completionStore';
+import { shouldShowCompletionScreen } from './utils/registrationFlow';
 
 const DEFAULT_ACCENT = { accent: '#29f0c8', accentRgb: '41, 240, 200' };
 const MOCK_QUEST_KEY = import.meta.env.VITE_MOCK_QUEST === 'orlov' ? 'orlov' : 'zoo';
+const EVENT_CODE_PATTERN = /^\d{4,8}$/;
+
+function readEventCodeFromUrl() {
+  const code = new URLSearchParams(window.location.search).get('event') ?? '';
+  return code.replace(/\D/g, '').slice(0, 8);
+}
 
 export default function App() {
-  // Сессия участника хранится в localStorage (src/session/QuestSession.js).
   const { session, ...state } = useQuestSession();
   const [summary, setSummary] = useState(null);
   const [notice, setNotice] = useState('');
   const [finishError, setFinishError] = useState('');
   const [finishPending, setFinishPending] = useState(false);
-  const [serverQuestConfig, setServerQuestConfig] = useState(null);
-  const [configLoaded, setConfigLoaded] = useState(false);
+  const [eventCode, setEventCode] = useState(readEventCodeFromUrl);
+  const [eventLookup, setEventLookup] = useState({ code: '', loading: false, details: null, error: '' });
+  // Сохранённый результат показываем только после явного нажатия
+  // «Начать онлайн-квест», а не сразу после ввода четвёртой цифры кода.
+  const [startRequested, setStartRequested] = useState(false);
+  const [sessionChecked, setSessionChecked] = useState(false);
+  const [, refreshCompletion] = useState(0);
 
-  // Активный квест задаёт сервер. Запасная конфигурация нужна для локального режима и ошибок сети.
+  // На главной странице всегда показываем стартовый экран. Старую сессию
+  // восстанавливаем только при переходе по ссылке с тем же кодом мероприятия.
   useEffect(() => {
-    let timerId = null;
-    let controller = null;
-    let disposed = false;
-    const canRefresh = state.status !== 'active' && !summary;
+    const requestedCode = readEventCodeFromUrl();
+    const savedParticipant = session.state.participant;
+    const savedCode = String(savedParticipant?.eventCode ?? '');
+    if (savedParticipant && (!requestedCode || savedCode !== requestedCode)) {
+      session.clear();
+    }
+    setSessionChecked(true);
+    // Проверка намеренно выполняется только при первом открытии приложения.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-    async function refreshConfig() {
-      controller?.abort();
-      controller = new AbortController();
-      try {
-        const config = await getQuestConfig({ signal: controller.signal });
-        if (!disposed) setServerQuestConfig(config);
-      } catch (error) {
-        if (!disposed && error.name !== 'AbortError') {
-          setServerQuestConfig((current) => current ?? getFallbackQuestConfig(MOCK_QUEST_KEY));
-        }
-      } finally {
-        if (!disposed) setConfigLoaded(true);
-        // Если экран регистрации открыт, активный квест обновляется без пересборки фронтенда.
-        if (!disposed && canRefresh) timerId = window.setTimeout(refreshConfig, 10000);
-      }
+  // Настройки загружаются по коду мероприятия. Глобальный /quest-config/
+  // не используется: он мог показывать квест, выбранный администратором по умолчанию.
+  useEffect(() => {
+    if (!EVENT_CODE_PATTERN.test(eventCode)) {
+      setEventLookup({ code: eventCode, loading: false, details: null, error: '' });
+      return undefined;
     }
 
-    refreshConfig();
-    return () => {
-      disposed = true;
-      window.clearTimeout(timerId);
-      controller?.abort();
-    };
-  }, [state.status, Boolean(summary)]);
+    const controller = new AbortController();
+    setEventLookup({ code: eventCode, loading: true, details: null, error: '' });
+    getEventDetails(eventCode, { signal: controller.signal })
+      .then((details) => {
+        setEventLookup({ code: eventCode, loading: false, details, error: '' });
+      })
+      .catch((error) => {
+        if (error.name === 'AbortError') return;
+        const message = error.status === 404
+          ? 'Мероприятие с таким кодом не найдено. Проверьте код.'
+          : error.status === 0
+            ? 'Не удалось связаться с сервером. Проверьте подключение.'
+            : error.message || 'Не удалось загрузить мероприятие.';
+        setEventLookup({ code: eventCode, loading: false, details: null, error: message });
+      });
+    return () => controller.abort();
+  }, [eventCode]);
 
-  const activeQuestKey = normalizeQuestKey(
-    state.status === 'active' ? state.participant?.quest?.key : serverQuestConfig?.key || MOCK_QUEST_KEY,
-  );
+  const lookupMatchesCode = eventLookup.code === eventCode;
+  const eventDetails = lookupMatchesCode ? eventLookup.details : null;
+  const eventLoading = EVENT_CODE_PATTERN.test(eventCode) && (!lookupMatchesCode || eventLookup.loading);
+  const eventLookupError = lookupMatchesCode ? eventLookup.error : '';
+  const activeParticipant = state.status === 'active' ? state.participant : null;
+  const questConfig = activeParticipant?.quest ?? eventDetails?.quest ?? null;
+  const activeQuestKey = normalizeQuestKey(questConfig?.key || MOCK_QUEST_KEY);
   const questDefinition = QUEST_REGISTRY[activeQuestKey];
-  const questConfig = state.status === 'active' && state.participant?.quest
-    ? state.participant.quest
-    : serverQuestConfig ?? getFallbackQuestConfig(MOCK_QUEST_KEY);
-  const [, refreshCompletion] = useState(0);
-  const completedSummary = readCompletion(questConfig.key);
+  const completedSummary = questConfig && eventCode
+    ? readCompletion(questConfig.key, eventCode)
+    : null;
 
-  // Завершение в другой вкладке закрывает сохранённую активную сессию здесь.
+  function updateEventCode(value) {
+    const clean = value.replace(/\D/g, '').slice(0, 8);
+    setStartRequested(false);
+    setEventCode(clean);
+    const params = new URLSearchParams(window.location.search);
+    if (clean) params.set('event', clean);
+    else params.delete('event');
+    const query = params.toString();
+    window.history.replaceState({}, '', `${window.location.pathname || '/'}${query ? `?${query}` : ''}`);
+  }
+
+  // Завершение в другой вкладке учитывается только в рамках того же мероприятия.
   useEffect(() => {
     const syncCompletion = (event) => {
       if (!isCompletionStorageKey(event.key)) return;
-      if (readCompletion(session.state.participant?.quest?.key ?? questConfig.key)) session.clear();
+      const participant = session.state.participant;
+      if (participant && readCompletion(participant.quest?.key, participant.eventCode)) session.clear();
       refreshCompletion((value) => value + 1);
     };
     window.addEventListener('storage', syncCompletion);
     return () => window.removeEventListener('storage', syncCompletion);
-  }, [session, questConfig.key]);
+  }, [session]);
 
   useEffect(() => {
-    document.title = `${questConfig.title || questDefinition.title} — квест`;
-  }, [questConfig.title, questDefinition.title]);
+    document.title = state.status === 'active'
+      ? `${questConfig?.title || questDefinition.title} — квест`
+      : eventDetails?.title ? `${eventDetails.title} — регистрация` : 'Начать квест';
+  }, [state.status, questConfig?.title, questDefinition.title, eventDetails?.title]);
 
-  // Если завершение прошло, но страницу закрыли до показа итогов, восстанавливаем их из локального снимка.
+  // Завершение восстанавливаем только после проверки, относится ли локальная сессия к URL.
   useEffect(() => {
+    if (!sessionChecked) return;
     if (state.status === 'finished' && !summary) {
       setSummary(session.getSummary());
       session.clear();
     }
-  }, [state.status, summary, session]);
+  }, [sessionChecked, state.status, summary, session]);
 
-  async function register(firstName, lastName, eventCode, nicknameGenerated = false) {
-    await session.register(firstName, lastName, questConfig.key, eventCode, nicknameGenerated);
+  async function register(firstName, lastName, code, nicknameGenerated = false) {
+    // Этот обработчик вызывается только из отправки формы по кнопке.
+    // Не переводим пользователя на экран результата во время ввода кода.
+    setStartRequested(true);
+    if (!eventDetails?.quest?.key) {
+      throw new Error('Сначала введите действующий код мероприятия.');
+    }
+    if (!eventDetails.is_active) {
+      throw new Error('Регистрация на это мероприятие закрыта.');
+    }
+    await session.register(firstName, lastName, eventDetails.quest.key, code, nicknameGenerated);
     setNotice('');
-    // Ответ регистрации содержит закреплённый за участником квест.
     await session.loadTasks().catch(() => {});
   }
 
-  // Результаты фиксируются на сервере до локального сброса сессии.
   async function finish(reason) {
     setFinishError('');
     setFinishPending(true);
@@ -136,7 +179,18 @@ export default function App() {
     setNotice('Сессия не найдена на сервере. Начните смену заново.');
   }, [session]);
 
-  if (summary || completedSummary) {
+  if (!sessionChecked) {
+    return (
+      <ScreenShell>
+        <div className="stage-status welcome-loading">
+          <Loader2 size={22} className="is-spinning" />
+          Подготавливаем страницу...
+        </div>
+      </ScreenShell>
+    );
+  }
+
+  if (shouldShowCompletionScreen({ summary, completedSummary, startRequested })) {
     return (
       <ScreenShell>
         <FinishScreen summary={summary ?? completedSummary} />
@@ -145,19 +199,20 @@ export default function App() {
   }
 
   if (state.status !== 'active') {
-    if (!configLoaded) {
-      return (
-        <ScreenShell>
-          <div className="stage-status welcome-loading">
-            <Loader2 size={22} className="is-spinning" />
-            Загружаем настройки активного квеста...
-          </div>
-        </ScreenShell>
-      );
-    }
+    const registrationError = eventLookupError || (!eventLoading && eventDetails && !eventDetails.is_active
+      ? 'Регистрация на это мероприятие закрыта.'
+      : '');
     return (
       <ScreenShell>
-        <RegistrationScreen notice={notice} onRegister={register} quest={questConfig} />
+        <RegistrationScreen
+          notice={notice}
+          onRegister={register}
+          eventCode={eventCode}
+          onEventCodeChange={updateEventCode}
+          event={eventDetails}
+          eventLoading={eventLoading}
+          eventError={registrationError}
+        />
       </ScreenShell>
     );
   }
@@ -169,7 +224,7 @@ export default function App() {
       onFinish={finish}
       onSessionLost={handleSessionLost}
       questDefinition={questDefinition}
-      questConfig={questConfig}
+      questConfig={questConfig ?? getFallbackQuestConfig(activeQuestKey)}
       finishError={finishError}
       finishPending={finishPending}
     />

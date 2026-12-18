@@ -101,7 +101,7 @@ export class QuestSession {
 
   // Регистрирует участника на бэкенде и начинает новую сессию
   async register(firstName, lastName, questKey, eventCode, nicknameGenerated = false) {
-    if (this.#state.status !== 'new' || readCompletion(questKey)) {
+    if (this.#state.status !== 'new' || readCompletion(questKey, eventCode)) {
       throw new ApiError('На этом устройстве смена уже начата или завершена.', { status: 409 });
     }
     const response = await registerParticipant({
@@ -278,7 +278,7 @@ export class QuestSession {
     if (!this.#state.participant) {
       throw new ApiError('Участник не зарегистрирован', { status: 401 });
     }
-    if (readCompletion(this.#state.participant.quest?.key ?? 'zoo')) {
+    if (readCompletion(this.#state.participant.quest?.key ?? 'zoo', this.#state.participant.eventCode)) {
       throw new ApiError('Смена уже завершена.', { status: 409 });
     }
   }
