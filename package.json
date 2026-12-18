@@ -5,6 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
+    "dev:mock": "vite --host 0.0.0.0 --mode mock",
+    "test": "node --test tests/*.test.js",
+    "prebuild": "npm test",
     "build": "vite build",
     "preview": "vite preview --host 0.0.0.0"
   },
