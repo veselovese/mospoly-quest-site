@@ -56,11 +56,6 @@ export async function request(path, { method = 'GET', token, body, signal } = {}
   return data;
 }
 
-// Конфигурация, которую выбрал организатор в административной панели бэкенда.
-export function getQuestConfig({ signal } = {}) {
-  return request('/quest-config/', { signal });
-}
-
 // Регистрация участника по коду мероприятия: сервер сам назначает ему квест этого мероприятия.
 export function registerParticipant({ firstName, lastName, eventCode, nicknameGenerated = false }) {
   const body = {
@@ -70,6 +65,11 @@ export function registerParticipant({ firstName, lastName, eventCode, nicknameGe
   };
   if (eventCode) body.event_code = eventCode;
   return request('/participants/', { method: 'POST', body });
+}
+
+// Authoritative online session state and clock, including after reload.
+export function getOnlineParticipant(token, { signal } = {}) {
+  return request('/participants/me/', { token, signal });
 }
 
 // Активные задания участника (без правильных ответов)
@@ -93,11 +93,6 @@ export function finishParticipant(token, reason) {
     token,
     body: { reason },
   });
-}
-
-// Старый общий рейтинг оставлен для совместимости со старыми ссылками.
-export function getRanking({ signal } = {}) {
-  return request('/ranking/', { signal });
 }
 
 // Публичные сведения о конкретном мероприятии.
