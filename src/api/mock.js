@@ -109,15 +109,33 @@ function registerParticipant(db, body) {
   if (!lastName) errors.last_name = ['Обязательное поле.'];
   if (firstName.length > 50) errors.first_name = ['Не более 50 символов.'];
   if (lastName.length > 50) errors.last_name = ['Не более 50 символов.'];
-  const eventCode = body?.event_code;
-  if (eventCode !== undefined && !/^\d{4,8}$/.test(String(eventCode))) errors.event_code = ['Введите правильное значение.'];
+  const eventCode = body?.event_code == null ? null : String(body.event_code);
+  const nicknameGenerated = body?.nickname_generated === true;
+  if (eventCode !== null && !/^\d{4,8}$/.test(eventCode)) errors.event_code = ['Введите правильное значение.'];
   if (Object.keys(errors).length > 0) throw new ApiError('Проверьте имя и фамилию', { status: 400, data: errors });
+
+  if (nicknameGenerated) {
+    const duplicate = db.participants.some((item) => (
+      item.nickname_generated === true
+      && item.event_code === eventCode
+      && String(item.first_name).toLocaleLowerCase('ru') === firstName.toLocaleLowerCase('ru')
+      && String(item.last_name).toLocaleLowerCase('ru') === lastName.toLocaleLowerCase('ru')
+    ));
+    if (duplicate) {
+      throw new ApiError('Этот анонимный ник уже занят в рамках мероприятия.', {
+        status: 409,
+        data: { detail: 'Этот анонимный ник уже занят в рамках мероприятия.', code: 'nickname_taken' },
+      });
+    }
+  }
 
   const now = new Date().toISOString();
   const participant = {
     id: `${randomId(8)}-${randomId(4)}-${randomId(4)}-${randomId(4)}-${randomId(12)}`,
     first_name: firstName,
     last_name: lastName,
+    nickname_generated: nicknameGenerated,
+    event_code: eventCode,
     token: randomId(40),
     quest_key: MOCK_ACTIVE_QUEST,
     started_at: now,
@@ -131,7 +149,8 @@ function registerParticipant(db, body) {
     last_name: participant.last_name,
     token: participant.token,
     started_at: participant.started_at,
-    event_code: eventCode ?? null,
+    event_code: eventCode,
+    nickname_generated: participant.nickname_generated,
     quest: publicQuestConfig(participant.quest_key),
   };
 }

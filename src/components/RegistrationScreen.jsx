@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { Loader2, PawPrint, RefreshCw, TerminalSquare, Trophy } from 'lucide-react';
-import { generateNickname } from '../utils/nickname';
+import { ClipboardCheck, Loader2, PawPrint, RefreshCw, TerminalSquare, Trophy } from 'lucide-react';
+import { generateNickname, NoAvailableNicknamesError, registerWithUniqueNickname } from '../utils/nickname';
 
 const MAX_NAME_LENGTH = 50;
 // Код мероприятия: 4–8 цифр, как проверяет бэкенд.
@@ -60,9 +60,17 @@ export default function RegistrationScreen({ notice, onRegister, quest }) {
     setPending(true);
 
     try {
-      await onRegister(first, last, code);
+      if (useOwnName) {
+        // Введённые человеком ФИО могут совпадать с ФИО других участников.
+        await onRegister(first, last, code, false);
+      } else {
+        // При занятом нике пробуем следующий случайный вариант без уведомления участника.
+        await registerWithUniqueNickname(nickname, (candidate) => (
+          onRegister(candidate.firstName, candidate.lastName, code, true)
+        ));
+      }
     } catch (err) {
-      setError(registrationErrorText(err));
+      setError(err instanceof NoAvailableNicknamesError ? err.message : registrationErrorText(err));
       setPending(false);
     }
   }
@@ -159,10 +167,16 @@ export default function RegistrationScreen({ notice, onRegister, quest }) {
 
         <div className="welcome-footer">
           <span>{config.duration_text || '20–30 минут'} · {config.task_count ?? 0} заданий · завершить можно в любой момент</span>
-          <a href="/leaderboard">
-            <Trophy size={15} />
-            Посмотреть лидерборд
-          </a>
+          <div className="welcome-footer-links">
+            <a className="offline-entry-link" href={`/offline${eventCode.trim() ? `?event=${encodeURIComponent(eventCode.trim())}` : ''}`}>
+              <ClipboardCheck size={15} />
+              Офлайн-квест
+            </a>
+            <a href={eventCode.trim() ? `/leaderboard?event=${encodeURIComponent(eventCode.trim())}` : "/leaderboard"}>
+              <Trophy size={15} />
+              Посмотреть лидерборд
+            </a>
+          </div>
         </div>
       </div>
     </div>
