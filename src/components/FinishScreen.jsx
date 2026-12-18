@@ -26,7 +26,7 @@ export default function FinishScreen({ summary }) {
   return (
     <div className="finish-screen">
       <div className="finish-card">
-        <span className="eyebrow">{ending.isFinal ? 'Финал' : 'Смена завершена'}</span>
+        <span className="eyebrow">{summary.finishReason === 'timeout' ? 'Время вышло' : ending.isFinal ? 'Финал' : 'Смена завершена'}</span>
         <h1>{ending.title}</h1>
         {fullName && <p>Участник: <strong>{fullName}</strong></p>}
 

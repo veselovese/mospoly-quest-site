@@ -21,7 +21,7 @@ function validSummary(value, questKey, eventCode) {
     && String(value?.eventCode ?? '') === String(eventCode)
     && typeof value.firstName === 'string'
     && typeof value.lastName === 'string'
-    && ['completed', 'gave_up'].includes(value.finishReason)
+    && ['completed', 'gave_up', 'timeout'].includes(value.finishReason)
     && ['score', 'solvedCount', 'totalTasks', 'attemptsCount', 'durationSeconds']
       .every((key) => Number.isFinite(value[key]) && value[key] >= 0);
 }

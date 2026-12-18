@@ -1,5 +1,7 @@
 import { skipTaskState } from './taskNavigation.js';
-import { ApiError, finishParticipant, getTasks, registerParticipant, submitAttempt } from '../api/client';
+import { ApiError, finishParticipant, getOnlineParticipant, getTasks, registerParticipant, submitAttempt } from '../api/client';
+import { onlineClockDeadline, onlineRemainingSeconds } from './onlineClock.js';
+import { formatOnlineAnswer } from './onlineAnswerFormat.js';
 import { readCompletion, rememberCompletion } from './completionStore';
 
 // Ключ, под которым сессия хранится в localStorage
@@ -48,6 +50,7 @@ function createInitialState() {
 export class QuestSession {
   #state = createInitialState();
   #listeners = new Set();
+  #clockDeadline = null;
 
   // Загружает сохранённую сессию или создаёт новую
   static load() {
@@ -90,6 +93,7 @@ export class QuestSession {
 
   // Удаляет сохранённую сессию и возвращает начальное состояние
   clear() {
+    this.#clockDeadline = null;
     try {
       localStorage.removeItem(STORAGE_KEY);
     } catch {
@@ -111,6 +115,7 @@ export class QuestSession {
       nicknameGenerated,
     });
 
+    this.#clockDeadline = onlineClockDeadline(response);
     this.#replace({
       ...createInitialState(),
       status: 'active',
@@ -121,16 +126,34 @@ export class QuestSession {
         eventCode: String(response.event_code ?? eventCode ?? ''),
         token: response.token,
         startedAt: response.started_at,
+        deadlineAt: response.deadline_at ?? null,
         quest: response.quest ?? null,
       },
     });
+  }
+
+  getRemainingSeconds() {
+    return onlineRemainingSeconds(this.#clockDeadline);
+  }
+
+  async syncOnlineStatus({ signal } = {}) {
+    this.#requireParticipant();
+    const token = this.#state.participant.token;
+    const payload = await getOnlineParticipant(token, { signal });
+    if (signal?.aborted || this.#state.status !== 'active' || this.#state.participant?.token !== token) return null;
+    this.#clockDeadline = onlineClockDeadline(payload);
+    if (payload.deadline_at && payload.deadline_at !== this.#state.participant.deadlineAt) {
+      this.#update({ participant: { ...this.#state.participant, deadlineAt: payload.deadline_at } });
+    }
+    return payload;
   }
 
   // Загружает активные задания участника
   async loadTasks() {
     this.#requireParticipant();
     const { normalizeHintPolicy, parseHintReceipt } = await import('./hintPolicy.js');
-    const response = await getTasks(this.#state.participant.token);
+    const token = this.#state.participant.token;
+    const response = await getTasks(token);
 
     const tasks = (Array.isArray(response) ? response : [])
       .map((task) => ({
@@ -148,7 +171,7 @@ export class QuestSession {
       const task = tasks.find((entry) => entry.id === item.id);
       if (task.hintPenalty) hints[task.taskType] = parseHintReceipt(item, task.points, task.hintPenalty.maxHints);
     }
-    this.#update({ tasks, hints });
+    if (this.#state.status === 'active' && this.#state.participant?.token === token) this.#update({ tasks, hints });
     return tasks;
   }
 
@@ -164,13 +187,19 @@ export class QuestSession {
       throw new ApiError(`Задание «${taskKey}» не найдено среди активных`, { status: 404 });
     }
 
-    const response = await submitAttempt(this.#state.participant.token, task.id, answer);
+    const token = this.#state.participant.token;
+    // The existing demo mock still consumes the original composite format.
+    const payload = import.meta.env.VITE_API_MOCK === 'true'
+      ? answer
+      : formatOnlineAnswer(this.#state.participant.quest?.key ?? 'zoo', taskKey, answer);
+    const response = await submitAttempt(token, task.id, payload);
     const result = {
       correct: Boolean(response.correct),
       pointsEarned: Number(response.points_earned) || 0,
       attemptsCount: Number(response.attempts_count) || 0,
     };
 
+    if (this.#state.status !== 'active' || this.#state.participant?.token !== token) return result;
     const { attempts, points, solved } = this.#state;
     this.#update({
       attempts: { ...attempts, [taskKey]: result.attemptsCount },
@@ -194,10 +223,11 @@ export class QuestSession {
     if (used >= task.hintPenalty.maxHints) return this.#state.hints[taskKey];
     const { revealTaskHint } = await import('../api/client');
     const { parseHintReceipt } = await import('./hintPolicy.js');
-    const response = await revealTaskHint(this.#state.participant.token, task.id, used + 1);
+    const token = this.#state.participant.token;
+    const response = await revealTaskHint(token, task.id, used + 1);
     const receipt = parseHintReceipt(response, task.points, task.hintPenalty.maxHints);
     if (receipt.used < used + 1) throw new ApiError('Сервер не подтвердил открытие подсказки.');
-    this.#update({ hints: { ...this.#state.hints, [taskKey]: receipt } });
+    if (this.#state.status === 'active' && this.#state.participant?.token === token) this.#update({ hints: { ...this.#state.hints, [taskKey]: receipt } });
     return receipt;
   }
 
@@ -209,7 +239,7 @@ export class QuestSession {
     const finishSummary = {
       score: Number(response.score) || 0,
       solvedCount: Number(response.solved_tasks) || 0,
-      totalTasks: Number(response.total_tasks) || this.#state.tasks.length,
+      totalTasks: Number(response.total_tasks) || this.#state.tasks.length || Number(this.#state.participant?.quest?.task_count) || 0,
       attemptsCount: Number(response.attempts_count) || 0,
       durationSeconds: Number(response.time_seconds) || 0,
       finishReason: response.finish_reason ?? reason,
@@ -217,6 +247,7 @@ export class QuestSession {
       questKey: response.quest_key ?? this.#state.participant?.quest?.key ?? 'zoo',
     };
     rememberCompletion({ ...this.getSummary(), ...finishSummary });
+    this.#clockDeadline = null;
     this.#update({
       status: 'finished',
       finishReason: finishSummary.finishReason,
@@ -325,7 +356,7 @@ function readStoredState() {
     showBriefing: typeof saved.showBriefing === 'boolean' ? saved.showBriefing : initial.showBriefing,
     readStories: isStringArray(saved.readStories) ? saved.readStories : initial.readStories,
     finishedAt: typeof saved.finishedAt === 'string' ? saved.finishedAt : null,
-    finishReason: ['completed', 'gave_up'].includes(saved.finishReason) ? saved.finishReason : null,
+    finishReason: ['completed', 'gave_up', 'timeout'].includes(saved.finishReason) ? saved.finishReason : null,
     finishSummary: isValidFinishSummary(saved.finishSummary) ? saved.finishSummary : null,
   };
 }

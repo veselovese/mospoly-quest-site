@@ -67,6 +67,11 @@ export function registerParticipant({ firstName, lastName, eventCode, nicknameGe
   return request('/participants/', { method: 'POST', body });
 }
 
+// Authoritative online session state and clock, including after reload.
+export function getOnlineParticipant(token, { signal } = {}) {
+  return request('/participants/me/', { token, signal });
+}
+
 // Активные задания участника (без правильных ответов)
 export function getTasks(token) {
   return request('/tasks/', { token });

@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  Clock3,
   Globe2,
   Loader2,
   LogOut,
@@ -14,6 +15,7 @@ import {
 } from 'lucide-react';
 import { getEventDetails } from './api/client';
 import { useQuestSession } from './hooks/useQuestSession';
+import { useOnlineTimer } from './hooks/useOnlineTimer.js';
 import { getFallbackQuestConfig, normalizeQuestKey, QUEST_REGISTRY } from './quest/questRegistry';
 import ChallengeFrame from './components/ChallengeFrame';
 import ConfirmModal from './components/ConfirmModal';
@@ -22,7 +24,7 @@ import RegistrationScreen from './components/RegistrationScreen';
 import QuestContentProtection from './components/QuestContentProtection';
 import StoryInterlude from './components/StoryInterlude';
 import { getUnlockedTasks } from './session/taskNavigation.js';
-import { plural } from './utils/format';
+import { formatDuration, plural } from './utils/format';
 import { isCompletionStorageKey, readCompletion } from './session/completionStore';
 import { shouldShowCompletionScreen } from './utils/registrationFlow';
 
@@ -41,6 +43,7 @@ export default function App() {
   const [notice, setNotice] = useState('');
   const [finishError, setFinishError] = useState('');
   const [finishPending, setFinishPending] = useState(false);
+  const finishInFlight = useRef(null);
   const [eventCode, setEventCode] = useState(readEventCodeFromUrl);
   const [eventLookup, setEventLookup] = useState({ code: '', loading: false, details: null, error: '' });
   // Сохранённый результат показываем только после явного нажатия
@@ -154,25 +157,31 @@ export default function App() {
     await session.loadTasks().catch(() => {});
   }
 
-  async function finish(reason) {
+  const finish = useCallback((reason) => {
+    if (finishInFlight.current) return finishInFlight.current;
     setFinishError('');
     setFinishPending(true);
-    try {
-      const result = await session.finish(reason);
-      setSummary({ ...result, questKey: normalizeQuestKey(result.questKey || activeQuestKey) });
-      session.clear();
-      return true;
-    } catch (error) {
-      setFinishError(
-        error.status === 0
-          ? 'Не удалось сохранить результат на сервере. Проверьте соединение и повторите завершение смены.'
-          : `Не удалось завершить смену: ${error.message}`,
-      );
-      return false;
-    } finally {
-      setFinishPending(false);
-    }
-  }
+    const operation = (async () => {
+      try {
+        const result = await session.finish(reason);
+        setSummary({ ...result, questKey: normalizeQuestKey(result.questKey || activeQuestKey) });
+        session.clear();
+        return true;
+      } catch (error) {
+        setFinishError(
+          error.status === 0
+            ? 'Не удалось сохранить результат на сервере. Проверьте соединение и повторите завершение смены.'
+            : `Не удалось завершить смену: ${error.message}`,
+        );
+        return false;
+      } finally {
+        setFinishPending(false);
+      }
+    })();
+    finishInFlight.current = operation;
+    operation.finally(() => { if (finishInFlight.current === operation) finishInFlight.current = null; });
+    return operation;
+  }, [session, activeQuestKey]);
 
   const handleSessionLost = useCallback(() => {
     session.clear();
@@ -260,6 +269,8 @@ function QuestScreen({
   const [showFinishModal, setShowFinishModal] = useState(false);
   const [railOpen, setRailOpen] = useState(false);
   const [showSkipModal, setShowSkipModal] = useState(false);
+  const remainingSeconds = useOnlineTimer(session, participant.token, onFinish, onSessionLost);
+  const timeExpired = remainingSeconds === 0;
   const BrandIcon = questDefinition.key === 'orlov' ? TerminalSquare : PawPrint;
 
   // Фронтенд показывает интерфейсы, соответствующие task_type из API.
@@ -279,9 +290,10 @@ function QuestScreen({
         onSessionLost();
         return;
       }
+      if (error.data?.code === 'time_expired') await onFinish('timeout');
       setTasksStatus({ loading: false, error });
     }
-  }, [session, onSessionLost]);
+  }, [session, onSessionLost, onFinish]);
 
   useEffect(() => {
     if (tasks.length === 0) loadTasks();
@@ -302,10 +314,12 @@ function QuestScreen({
   const accent = task ?? DEFAULT_ACCENT;
 
   async function submitAnswer(answer) {
+    if (timeExpired || finishPending) return;
     setPending(true);
     setFeedback(null);
     try {
       const result = await session.submitAnswer(task.taskType, answer);
+      if (session.state.status !== 'active' || session.state.participant?.token !== participant.token) return;
       if (result.correct) {
         session.setShowBriefing(true);
       } else {
@@ -317,6 +331,10 @@ function QuestScreen({
     } catch (error) {
       if (error.status === 401) {
         onSessionLost();
+        return;
+      }
+      if (error.data?.code === 'time_expired') {
+        await onFinish('timeout');
         return;
       }
       setFeedback({
@@ -331,8 +349,13 @@ function QuestScreen({
   }
 
   async function revealHint() {
+    if (timeExpired || finishPending) return;
     setPending(true);
     try { await session.revealHint(task.taskType); }
+    catch (error) {
+      if (error.data?.code === 'time_expired') await onFinish('timeout');
+      throw error;
+    }
     finally { setPending(false); }
   }
 
@@ -373,6 +396,10 @@ function QuestScreen({
             {railOpen ? <X size={18} /> : <Menu size={18} />}
           </button>
 
+          <div className={`online-timer ${remainingSeconds !== null && remainingSeconds <= 60 ? 'is-warning' : ''}`} role="timer" aria-label="Оставшееся время">
+            <span><Clock3 size={15} /> Осталось</span>
+            <strong>{remainingSeconds === null ? '—:—' : formatDuration(remainingSeconds)}</strong>
+          </div>
           <div className="rail-progress" aria-hidden="true"><span style={{ width: `${progress}%` }} /></div>
         </div>
 
@@ -390,7 +417,7 @@ function QuestScreen({
                 <button
                   key={item.taskType}
                   className={`nav-node ${index === itemIndex ? 'active' : ''} ${done ? 'done' : ''}`}
-                  disabled={!unlocked[itemIndex] || pending || finishPending}
+                  disabled={!unlocked[itemIndex] || pending || finishPending || timeExpired}
                   onClick={() => openTask(itemIndex)}
                 >
                   <Icon size={18} />
@@ -423,6 +450,7 @@ function QuestScreen({
         <ConfirmModal
           title="Пропустить задание?"
           confirmLabel="Пропустить"
+          confirmDisabled={finishPending || timeExpired}
           cancelLabel="Продолжить решение"
           onCancel={() => setShowSkipModal(false)}
           onConfirm={() => {
@@ -456,6 +484,7 @@ function QuestScreen({
 
       <section className="stage">
         <QuestContentProtection participant={participant}>
+        {timeExpired && <p className="submit-feedback" role="status">Время вышло. Сохраняем результат на сервере.</p>}
         {finishError && !showFinishModal && <p className="submit-feedback is-error finish-error" role="alert">{finishError}</p>}
         {!task ? (
           <TasksStatus status={tasksStatus} hasTasks={tasks.length > 0} onRetry={loadTasks} />
@@ -477,7 +506,7 @@ function QuestScreen({
             )}
             {!solved.includes(task.taskType) && !state.skipped.includes(task.taskType) && (
               <div className="action-row task-skip-actions">
-                <button className="ghost-action" disabled={pending || finishPending} onClick={() => setShowSkipModal(true)}>
+                <button className="ghost-action" disabled={pending || finishPending || timeExpired} onClick={() => setShowSkipModal(true)}>
                   Пропустить задание
                 </button>
               </div>
@@ -508,12 +537,12 @@ function QuestScreen({
                 onBrief={() => session.setShowBriefing(true)}
                 hintReceipt={state.hints[task.taskType]}
                 onRevealHint={revealHint}
-                pending={pending || finishPending}
+                pending={pending || finishPending || timeExpired}
               >
                 <task.component
                   key={task.taskType}
                   solved={solved.includes(task.taskType)}
-                  submit={{ pending, feedback, onSubmit: submitAnswer }}
+                  submit={{ pending: pending || finishPending || timeExpired, feedback, onSubmit: submitAnswer }}
                 />
               </ChallengeFrame>
             )}
